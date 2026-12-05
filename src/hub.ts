@@ -5,13 +5,16 @@ export async function sendToRoom(roomId: string, message: string): Promise<{ suc
     if (!HUB_URL || !LUMA_TOOL_SECRET)
         return { success: false, message: "HUB_URL and LUMA_TOOL_SECRET must be set to post to groups" };
 
-    const params = new URLSearchParams({ roomId, toolId: "luma", secret: LUMA_TOOL_SECRET });
+    // The secret goes in a header so it stays out of proxy and tunnel logs. Hubs that only read it from the URL
+    // (Chat-Hackers/tool-hub as of Dec 2026) need HUB_SECRET_IN_QUERY=true until they accept the header.
+    const params = new URLSearchParams({ roomId, toolId: "luma" });
+    if (process.env.HUB_SECRET_IN_QUERY === "true") params.set("secret", LUMA_TOOL_SECRET);
 
     try {
         const response = await fetch(`${HUB_URL.replace(/\/$/, "")}/api/send?${params}`, {
             method: "POST",
             body: JSON.stringify({ message }),
-            headers: { "Content-type": "application/json" }
+            headers: { "Content-type": "application/json", "Authorization": `Bearer ${LUMA_TOOL_SECRET}` }
         });
 
         return await response.json() as { success: boolean, message?: string };
