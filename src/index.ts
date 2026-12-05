@@ -7,6 +7,7 @@ import { runSync, lastSync, isShareable } from "./sync";
 import { getState } from "./store";
 import { getCalendar, listUpcomingEvents } from "./luma";
 import { newEventMessage } from "./announce";
+import { requireAdmin, secretsMatch, bearerToken, roomRef } from "./auth";
 
 const port = Number(process.env.PORT ?? 5059);
 
@@ -51,21 +52,29 @@ async function start() {
     res.sendFile(htmlPath);
   })
 
+  // Events forwarded by the Tool Hub. The current Hub sends no credentials with these, so they can only be
+  // checked once it does: set LUMA_REQUIRE_HUB_AUTH=true to require "Authorization: Bearer <LUMA_TOOL_SECRET>".
   app.post("/", async (req, res) => {
-    const { event } = req.body;
+    if (process.env.LUMA_REQUIRE_HUB_AUTH === "true" && !secretsMatch(bearerToken(req), process.env.LUMA_TOOL_SECRET))
+      return res.status(401).send({ success: false });
 
-    console.log("event received", event)
+    const event = req.body?.event;
+    if (typeof event?.type !== "string" || typeof event?.room_id !== "string")
+      return res.status(400).send({ success: false });
 
     const response = event.type === "m.room.message" ? await handleMessage(event) : undefined;
 
-    console.log("response", response);
+    // Never log what people wrote or who sent it: only the event type, a hashed room and whether we replied
+    console.log("event", event.type, "room", roomRef(event.room_id), response ? "replied" : "ignored");
 
     res.send({ success: true, response });
   });
 
+  // Luma can't send custom headers, so the token may come in the URL (?token=...); a header is preferred where possible
   app.post("/luma/webhook", async (req, res) => {
     const { LUMA_WEBHOOK_TOKEN } = process.env;
-    if (LUMA_WEBHOOK_TOKEN && req.query.token !== LUMA_WEBHOOK_TOKEN)
+    const given = req.get("x-webhook-token") ?? bearerToken(req) ?? (typeof req.query.token === "string" ? req.query.token : undefined);
+    if (LUMA_WEBHOOK_TOKEN && !secretsMatch(given, LUMA_WEBHOOK_TOKEN))
       return res.status(403).send({ success: false });
 
     console.log("luma webhook", req.body?.type);
@@ -74,7 +83,7 @@ async function start() {
   })
 
   // Dashboard: the calendar, subscribed groups, last sync and a preview of each upcoming announcement
-  app.get("/api/status", async (req, res) => {
+  app.get("/api/status", requireAdmin, async (req, res) => {
     const state = getState();
     const rooms = Object.entries(state.rooms).map(([roomId, room]) => ({
       roomId, subscribedAt: room.subscribedAt, announced: Object.keys(room.events).length
@@ -93,12 +102,13 @@ async function start() {
     }
   })
 
-  app.post("/api/sync", async (req, res) => {
+  app.post("/api/sync", requireAdmin, async (req, res) => {
     res.send(await runSync());
   })
 
   app.listen(port);
   console.log(`Luma tool listening on port ${port}, registered at ${url}, syncing every ${pollMinutes} minutes`);
+  if (!process.env.ADMIN_TOKEN) console.log("ADMIN_TOKEN is not set, so the dashboard API (/api/status, /api/sync) is disabled");
 
   setInterval(runSync, pollMinutes * 60 * 1000);
   runSync();

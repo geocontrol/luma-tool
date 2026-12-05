@@ -23,6 +23,14 @@ This is the first of the two workflows in the brief (calendar to group). Creatin
 1. Run `npm run build-web` then `npm run dev`
 1. Copy the generated `luma.json` into the Tool Hub's `registrations` folder (it includes the secret the Hub checks when the tool posts) and restart the Hub
 1. Switch the tool on in a group, then send `!luma on`
+1. To use the dashboard (`TOOL_URL/`), set `ADMIN_TOKEN` and enter it when the page asks. Without it the dashboard API is switched off
+
+## Security and privacy
+
+- The log records only the event type, a hashed room reference and whether the tool replied. Message text and senders are never logged (bridged WhatsApp/Signal IDs contain phone numbers).
+- `/api/status` and `/api/sync` need `Authorization: Bearer <ADMIN_TOKEN>`, and are off when `ADMIN_TOKEN` is unset.
+- The Hub secret is sent in an `Authorization` header. The current Tool Hub only reads it from the URL, so set `HUB_SECRET_IN_QUERY=true` until the Hub accepts the header.
+- The current Tool Hub forwards events without any credentials, so `POST /` can't tell a forged event from a real one. Once the Hub sends `Authorization: Bearer <secret>`, set `LUMA_REQUIRE_HUB_AUTH=true`.
 
 The calendar is checked every `LUMA_POLL_MINUTES` (default 10). For faster updates, also point a Luma webhook (`calendar.event.added`, `event.updated`, `event.canceled`) at `TOOL_URL/luma/webhook?token=…`. A webhook only triggers a check: events are always fetched from the API, never taken from the webhook body.
 

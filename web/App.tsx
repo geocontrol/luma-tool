@@ -1,8 +1,9 @@
 import "./App.css";
 import { useEffect, useState } from "react";
-import { getStatus, postSync } from "./requests";
+import { getStatus, postSync, getToken, setToken } from "./requests";
 
 type Status = {
+  unauthorised?: boolean;
   calendar?: string;
   error?: string;
   pollMinutes: number;
@@ -14,6 +15,7 @@ type Status = {
 export default function App() {
   const [status, setStatus] = useState<Status>();
   const [syncing, setSyncing] = useState(false);
+  const [token, setTokenInput] = useState(getToken());
 
   async function loadStatus() {
     setStatus(await getStatus());
@@ -31,6 +33,17 @@ export default function App() {
   }
 
   if (!status) return <p>Loading…</p>;
+
+  if (status.unauthorised) return (
+    <>
+      <h1>Luma Bridge</h1>
+      <p>{status.error}</p>
+      <form onSubmit={(e) => { e.preventDefault(); setToken(token); loadStatus(); }}>
+        <input type="password" placeholder="Admin token" value={token} onChange={(e) => setTokenInput(e.target.value)} />
+        <button type="submit">Open dashboard</button>
+      </form>
+    </>
+  );
 
   return (
     <>

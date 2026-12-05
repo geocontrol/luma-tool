@@ -8,6 +8,8 @@ import { planSync, runSync } from "./sync";
 import { formatWhen, formatLocation, snapshot } from "./announce";
 import { LumaEvent } from "./luma";
 import { State, getState } from "./store";
+import { secretsMatch, bearerToken, roomRef, requireAdmin } from "./auth";
+import { sendToRoom } from "./hub";
 
 const now = new Date("2026-10-17T12:00:00Z");
 
@@ -102,12 +104,46 @@ const tests: [string, () => void][] = [
     ["online events say so", () => {
         assert.equal(formatLocation({ ...hackNight, geo_address_json: null, meeting_url: "https://zoom.us/j/1" }), "Online");
     }],
+
+    ["tokens only match exactly, and a missing token never matches", () => {
+        assert.equal(secretsMatch("abc", "abc"), true);
+        assert.equal(secretsMatch("abd", "abc"), false);
+        assert.equal(secretsMatch("abcd", "abc"), false);
+        assert.equal(secretsMatch(undefined, "abc"), false);
+        assert.equal(secretsMatch("", ""), false);
+        assert.equal(bearerToken({ get: () => "Bearer s3cret" } as any), "s3cret");
+        assert.equal(bearerToken({ get: () => undefined } as any), undefined);
+    }],
+
+    ["room IDs in logs are hashed, not readable", () => {
+        const ref = roomRef("!abc:example.org");
+        assert.equal(ref, roomRef("!abc:example.org"));
+        assert.ok(!ref.includes("abc:example"));
+        assert.equal(ref.length, 10);
+    }],
+
+    ["the dashboard API is off without ADMIN_TOKEN and needs the right token with it", () => {
+        const call = (authorization?: string) => {
+            let status = 200, nextCalled = false;
+            const res = { status(code: number) { status = code; return res; }, send() { return res; } };
+            requireAdmin({ get: () => authorization } as any, res as any, () => { nextCalled = true; });
+            return nextCalled ? "allowed" : status;
+        };
+        const saved = process.env.ADMIN_TOKEN;
+        delete process.env.ADMIN_TOKEN;
+        assert.equal(call("Bearer anything"), 503);
+        process.env.ADMIN_TOKEN = "admin-test";
+        assert.equal(call(), 401);
+        assert.equal(call("Bearer wrong"), 401);
+        assert.equal(call("Bearer admin-test"), "allowed");
+        if (saved === undefined) delete process.env.ADMIN_TOKEN; else process.env.ADMIN_TOKEN = saved;
+    }],
 ];
 
 // The real sync, against a fake Luma and a fake Tool Hub
-const fake = { events: [] as LumaEvent[], deleted: new Set<string>(), hubUp: true, posts: [] as string[] };
+const fake = { events: [] as LumaEvent[], deleted: new Set<string>(), hubUp: true, posts: [] as string[], hubRequests: [] as { url: string, auth?: string }[] };
 
-globalThis.fetch = (async (input: string, init?: { body?: string }) => {
+globalThis.fetch = (async (input: string, init?: { body?: string, headers?: Record<string, string> }) => {
     const url = String(input);
     const json = (body: object, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -118,6 +154,7 @@ globalThis.fetch = (async (input: string, init?: { body?: string }) => {
         return event && !fake.deleted.has(id) ? json({ event }) : json({ message: "not found" }, 404);
     }
     if (url.includes("/api/send")) {
+        fake.hubRequests.push({ url, auth: init?.headers?.Authorization });
         if (!fake.hubUp) return json({ success: false, message: "module is not active in this room" });
         fake.posts.push(JSON.parse(init.body).message);
         return json({ success: true });
@@ -126,6 +163,19 @@ globalThis.fetch = (async (input: string, init?: { body?: string }) => {
 }) as typeof fetch;
 
 const syncTests: [string, () => Promise<void>][] = [
+    ["the Hub secret is sent in a header, not the URL (unless HUB_SECRET_IN_QUERY=true)", async () => {
+        await sendToRoom("!group", "hello");
+        const sent = fake.hubRequests.at(-1);
+        assert.equal(sent.auth, "Bearer test-secret");
+        assert.ok(!sent.url.includes("test-secret"));
+
+        process.env.HUB_SECRET_IN_QUERY = "true";
+        await sendToRoom("!group", "hello");
+        delete process.env.HUB_SECRET_IN_QUERY;
+        assert.match(fake.hubRequests.at(-1).url, /secret=test-secret/);
+        fake.posts.length = 0;
+    }],
+
     ["a post the Hub rejects isn't recorded, so it's retried next sync", async () => {
         fake.events = [hackNight];
         fake.hubUp = false;
